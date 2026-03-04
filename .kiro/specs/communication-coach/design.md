@@ -2,58 +2,78 @@
 
 ## Overview
 
-The Communication Coach is a web application that helps users improve spoken and written communication skills through daily practice sessions. Each day, the app presents a topic prompt. Users respond via speech recording or text input. The system analyzes responses for pronunciation and grammar errors, delivers structured feedback, calculates a session score, and tracks progress over time.
+The Communication Coach is a cross-platform mobile application (iOS and Android) built with Flutter that helps users improve spoken and written communication skills through daily practice sessions. Each day, the app presents a topic prompt. Users respond via speech recording or text input. The system analyzes responses for pronunciation and grammar errors, delivers structured feedback, calculates a session score, and tracks progress over time.
 
-The system is composed of five core components: a Topic Generator for daily prompts, a Speech Analyzer for pronunciation evaluation, a Grammar Analyzer for grammar checking, a Feedback Engine for compiling and scoring results, and a Session History store for persistence and progress tracking.
+The system is composed of five core components: a Topic Generator for daily prompts, a Speech Analyzer for pronunciation evaluation, a Grammar Analyzer for grammar checking via the LanguageTool API, a Feedback Engine for compiling and scoring results, and a Session Repository for local persistence and progress tracking.
 
 ### Key Design Decisions
 
-- **Web-based SPA**: React frontend with a Node.js/TypeScript backend. This enables cross-platform access and leverages the Web Speech API for audio capture.
-- **Speech-to-Text**: Use the browser's Web Speech API (`SpeechRecognition`) for transcription, with a server-side fallback (e.g., a cloud STT service) for reliability.
-- **Pronunciation Analysis**: Server-side comparison of user audio against phoneme models. A lightweight approach uses phonetic distance (e.g., comparing IPA transcriptions) rather than full acoustic modeling.
-- **Grammar Analysis**: Integrate an existing NLP grammar-checking library (e.g., LanguageTool API) rather than building from scratch. This provides categorized error detection out of the box.
-- **Persistence**: Use a relational database (PostgreSQL) for session history, scores, and topic management. This supports the 90-day retention requirement and efficient querying for progress charts.
-- **Property-Based Testing**: Use `fast-check` for TypeScript property-based tests alongside Jest for unit tests.
+- **Flutter cross-platform app**: Single Dart codebase targeting iOS and Android. Uses Riverpod for state management — it provides compile-time safety, better testability (no BuildContext dependency for reading providers), and built-in support for async state.
+- **SQLite via sqflite**: All data persisted locally on-device using `sqflite`. No cloud backend required. This keeps the app simple, offline-first by default, and avoids external infrastructure costs.
+- **Speech-to-Text**: Use the `speech_to_text` Flutter package for on-device audio capture and transcription. This leverages platform-native speech recognition (Apple Speech / Google Speech) without requiring a separate cloud STT service.
+- **Pronunciation Analysis**: Compare the transcript against expected phonetic representations using a local phonetic distance algorithm. A lightweight approach using Dart string similarity and phoneme mapping rather than full acoustic modeling.
+- **Grammar Analysis**: Integrate the LanguageTool API via HTTP from Dart. This provides categorized error detection out of the box without building a custom NLP engine.
+- **Property-Based Testing**: Use `glados` (a Dart property-based testing library) alongside Flutter's built-in `test` package for unit tests.
 
 ## Architecture
 
 ```mermaid
 graph TD
-    subgraph Frontend [React SPA]
-        UI[UI Layer]
-        AudioCapture[Audio Capture Module]
-        TextInput[Text Input Module]
-        HistoryView[History View]
-        ProgressView[Progress View]
-    end
+    subgraph FlutterApp [Flutter Mobile App]
+        subgraph UI [UI Layer - Screens]
+            PracticeScreen[Practice Screen]
+            HistoryScreen[History Screen]
+            ProgressScreen[Progress Screen]
+        end
 
-    subgraph Backend [Node.js API Server]
-        TopicGen[Topic Generator]
-        SpeechAnalyzer[Speech Analyzer]
-        GrammarAnalyzer[Grammar Analyzer]
-        FeedbackEngine[Feedback Engine]
-        SessionStore[Session Store]
-        ScoreCalculator[Score Calculator]
+        subgraph StateManagement [State Management - Riverpod Providers]
+            TopicNotifier[Topic Notifier]
+            SessionNotifier[Session Notifier]
+            ProgressNotifier[Progress Notifier]
+        end
+
+        subgraph Services [Service Layer]
+            TopicGen[Topic Generator Service]
+            SpeechAnalyzer[Speech Analyzer Service]
+            GrammarAnalyzer[Grammar Analyzer Service]
+            FeedbackEngine[Feedback Engine]
+            ScoreCalculator[Score Calculator]
+        end
+
+        subgraph Repositories [Repository Layer]
+            TopicRepo[Topic Repository]
+            SessionRepo[Session Repository]
+        end
+
+        subgraph Data [Data Layer]
+            DB[(SQLite Database)]
+        end
     end
 
     subgraph External [External Services]
-        STT[Speech-to-Text Service]
-        GrammarAPI[Grammar Check API]
-        DB[(PostgreSQL)]
+        SpeechSDK[Platform Speech Recognition]
+        GrammarAPI[LanguageTool API]
     end
 
-    UI --> TopicGen
-    AudioCapture --> SpeechAnalyzer
-    TextInput --> GrammarAnalyzer
-    SpeechAnalyzer --> STT
-    SpeechAnalyzer --> FeedbackEngine
+    PracticeScreen --> TopicNotifier
+    PracticeScreen --> SessionNotifier
+    HistoryScreen --> SessionNotifier
+    ProgressScreen --> ProgressNotifier
+
+    TopicNotifier --> TopicGen
+    SessionNotifier --> SpeechAnalyzer
+    SessionNotifier --> GrammarAnalyzer
+    SessionNotifier --> FeedbackEngine
+    SessionNotifier --> SessionRepo
+    ProgressNotifier --> SessionRepo
+
+    TopicGen --> TopicRepo
+    TopicRepo --> DB
+    SessionRepo --> DB
+
+    SpeechAnalyzer --> SpeechSDK
     GrammarAnalyzer --> GrammarAPI
-    GrammarAnalyzer --> FeedbackEngine
     FeedbackEngine --> ScoreCalculator
-    FeedbackEngine --> SessionStore
-    SessionStore --> DB
-    HistoryView --> SessionStore
-    ProgressView --> SessionStore
 ```
 
 ### Request Flow
@@ -61,179 +81,261 @@ graph TD
 ```mermaid
 sequenceDiagram
     participant U as User
-    participant FE as Frontend
-    participant API as API Server
-    participant STT as STT Service
-    participant GA as Grammar API
-    participant DB as Database
+    participant S as Screen
+    participant N as Notifier
+    participant Svc as Service
+    participant STT as speech_to_text
+    participant GA as LanguageTool API
+    participant DB as SQLite
 
-    U->>FE: Open app
-    FE->>API: GET /topics/today
-    API->>DB: Check today's topic for user
-    DB-->>API: Topic (or none)
-    API-->>FE: Daily Topic
+    U->>S: Open app
+    S->>N: Request today's topic
+    N->>Svc: getTodayTopic()
+    Svc->>DB: Query user_daily_topics for today
+    DB-->>Svc: Topic (or none)
+    Svc-->>N: DailyTopic
+    N-->>S: Display topic
 
-    U->>FE: Record speech / Type text
-    FE->>API: POST /sessions (audio or text)
+    U->>S: Record speech / Type text
+    S->>N: Submit response
 
     alt Speech Input
-        API->>STT: Send audio
-        STT-->>API: Transcript
-        API->>API: Pronunciation analysis
+        N->>STT: Start listening
+        STT-->>N: Transcript
+        N->>Svc: Analyze pronunciation
     end
 
-    API->>GA: Send text for grammar check
-    GA-->>API: Grammar errors
+    N->>GA: Send text for grammar check
+    GA-->>N: Grammar errors
 
-    API->>API: Compile feedback & calculate score
-    API->>DB: Store session results
-    API-->>FE: Feedback summary + score
+    N->>Svc: Compile feedback & calculate score
+    N->>DB: Insert session record
+    N-->>S: Feedback summary + score
 ```
+
 
 ## Components and Interfaces
 
-### Topic Generator
+### Topic Generator Service
 
 Responsible for selecting and serving daily topics.
 
-```typescript
-interface DailyTopic {
-  id: string;
-  text: string;
-  category: string;
+```dart
+class DailyTopic {
+  final String id;
+  final String text;
+  final String category;
+
+  const DailyTopic({required this.id, required this.text, required this.category});
+
+  Map<String, dynamic> toMap() => {'id': id, 'text': text, 'category': category};
+
+  factory DailyTopic.fromMap(Map<String, dynamic> map) =>
+      DailyTopic(id: map['id'] as String, text: map['text'] as String, category: map['category'] as String);
 }
 
-interface TopicGeneratorService {
-  /** Returns today's topic for the given user. Assigns one if not yet assigned. */
-  getTodayTopic(userId: string): Promise<DailyTopic>;
-}
-```
-
-**Behavior:**
-- On first visit of the day, selects a topic from the curated pool (≥30 topics) and associates it with the user + date.
-- On subsequent visits the same day, returns the already-assigned topic.
-- If retrieval fails, throws a `TopicUnavailableError`.
-
-### Speech Analyzer
-
-Processes audio input to detect pronunciation errors.
-
-```typescript
-interface PronunciationError {
-  word: string;
-  position: number;
-  expectedPronunciation: string;
-  userPronunciation: string;
-}
-
-interface SpeechAnalysisResult {
-  transcript: string;
-  errors: PronunciationError[];
-  totalWords: number;
-}
-
-interface SpeechAnalyzerService {
-  analyze(audioBuffer: Buffer): Promise<SpeechAnalysisResult>;
+abstract class TopicGeneratorService {
+  /// Returns today's topic. Assigns one if not yet assigned for today.
+  Future<DailyTopic> getTodayTopic();
 }
 ```
 
 **Behavior:**
-- Converts audio to transcript via STT.
+- On first visit of the day, selects a topic from the curated pool (≥30 topics) and inserts an assignment row into the `user_daily_topics` SQLite table with today's date.
+- On subsequent visits the same day, queries the existing assignment and returns the same topic.
+- If retrieval fails, throws a `TopicUnavailableException`.
+
+### Speech Analyzer Service
+
+Processes transcript text to detect pronunciation errors.
+
+```dart
+class PronunciationError {
+  final String word;
+  final int position;
+  final String expectedPronunciation;
+  final String userPronunciation;
+
+  const PronunciationError({
+    required this.word,
+    required this.position,
+    required this.expectedPronunciation,
+    required this.userPronunciation,
+  });
+}
+
+class SpeechAnalysisResult {
+  final String transcript;
+  final List<PronunciationError> errors;
+  final int totalWords;
+
+  const SpeechAnalysisResult({
+    required this.transcript,
+    required this.errors,
+    required this.totalWords,
+  });
+}
+
+abstract class SpeechAnalyzerService {
+  Future<SpeechAnalysisResult> analyze(String transcript);
+}
+```
+
+**Behavior:**
+- Receives transcript from `speech_to_text` package (audio capture is handled at the UI/notifier layer).
 - Compares each word's pronunciation against standard phoneme models.
 - Returns identified errors with expected pronunciations.
-- Throws `NoSpeechDetectedError` if audio contains no recognizable speech.
-- Throws `TranscriptionFailedError` if STT conversion fails.
+- Throws `NoSpeechDetectedException` if transcript is empty.
 - Must complete within 10 seconds.
 
-### Grammar Analyzer
+### Grammar Analyzer Service
 
-Processes text to detect grammar errors.
+Processes text to detect grammar errors via the LanguageTool API.
 
-```typescript
-interface GrammarError {
-  segment: string;
-  position: { start: number; end: number };
-  errorType: 'subject-verb-agreement' | 'tense-inconsistency' | 'article-misuse' | 'punctuation' | 'other';
-  suggestion: string;
+```dart
+enum GrammarErrorType {
+  subjectVerbAgreement,
+  tenseInconsistency,
+  articleMisuse,
+  punctuation,
+  other,
 }
 
-interface GrammarAnalysisResult {
-  errors: GrammarError[];
-  totalSegments: number;
+class GrammarError {
+  final String segment;
+  final int startPosition;
+  final int endPosition;
+  final GrammarErrorType errorType;
+  final String suggestion;
+
+  const GrammarError({
+    required this.segment,
+    required this.startPosition,
+    required this.endPosition,
+    required this.errorType,
+    required this.suggestion,
+  });
 }
 
-interface GrammarAnalyzerService {
-  analyze(text: string): Promise<GrammarAnalysisResult>;
+class GrammarAnalysisResult {
+  final List<GrammarError> errors;
+  final int totalSegments;
+
+  const GrammarAnalysisResult({required this.errors, required this.totalSegments});
+}
+
+abstract class GrammarAnalyzerService {
+  Future<GrammarAnalysisResult> analyze(String text);
 }
 ```
 
 **Behavior:**
 - Accepts text input (from typed response or transcript).
-- Detects grammar errors and categorizes them.
+- Calls LanguageTool API via `http` package, maps JSON response to `GrammarAnalysisResult` with categorized `GrammarError` instances.
+- Categorizes errors into defined `GrammarErrorType` values.
 - Provides corrected suggestions for each error.
-- Must complete within 5 seconds.
+- Enforces 5-second timeout using `Future.timeout()`, throws `AnalysisTimeoutException` on timeout.
 
 ### Feedback Engine
 
 Compiles analysis results into structured feedback and calculates scores.
 
-```typescript
-interface FeedbackSummary {
-  sessionId: string;
-  pronunciationErrors: PronunciationError[];
-  grammarErrors: GrammarError[];
-  score: number;
-  message: string;
+```dart
+class FeedbackSummary {
+  final String sessionId;
+  final List<PronunciationError> pronunciationErrors;
+  final List<GrammarError> grammarErrors;
+  final int score;
+  final String message;
+
+  const FeedbackSummary({
+    required this.sessionId,
+    required this.pronunciationErrors,
+    required this.grammarErrors,
+    required this.score,
+    required this.message,
+  });
+
+  Map<String, dynamic> toMap() => {
+    'sessionId': sessionId,
+    'pronunciationErrorCount': pronunciationErrors.length,
+    'grammarErrorCount': grammarErrors.length,
+    'score': score,
+    'message': message,
+  };
+
+  factory FeedbackSummary.fromMap(Map<String, dynamic> map, {
+    List<PronunciationError> pronunciationErrors = const [],
+    List<GrammarError> grammarErrors = const [],
+  }) => FeedbackSummary(
+    sessionId: map['sessionId'] as String,
+    pronunciationErrors: pronunciationErrors,
+    grammarErrors: grammarErrors,
+    score: map['score'] as int,
+    message: map['message'] as String,
+  );
 }
 
-interface FeedbackEngineService {
-  compileFeedback(
-    sessionId: string,
-    speechResult: SpeechAnalysisResult | null,
-    grammarResult: GrammarAnalysisResult
-  ): FeedbackSummary;
+class FeedbackEngine {
+  FeedbackSummary compileFeedback({
+    required String sessionId,
+    SpeechAnalysisResult? speechResult,
+    required GrammarAnalysisResult grammarResult,
+  });
 
-  calculateScore(
-    totalElements: number,
-    errorCount: number
-  ): number;
+  static int calculateScore(int totalElements, int errorCount);
 }
 ```
 
 **Behavior:**
 - Groups errors into pronunciation and grammar sections.
 - Each error includes original text/word, error type, and suggestion.
-- Calculates score as `Math.round(((totalElements - errorCount) / totalElements) * 100)`, clamped to [0, 100].
+- Calculates score as `((totalElements - errorCount) / totalElements * 100).round()`, clamped to [0, 100].
 - When no errors are detected, sets message to a congratulatory string.
+- When `totalElements` is 0, score defaults to 100.
 - Must return feedback within 2 seconds of analysis completion.
 
-### Session Store
+### Session Repository
 
-Persists practice sessions and provides history/progress queries.
+Persists practice sessions to SQLite and provides history/progress queries.
 
-```typescript
-interface PracticeSession {
-  id: string;
-  userId: string;
-  topicId: string;
-  date: Date;
-  inputType: 'speech' | 'text';
-  userResponse: string;
-  feedback: FeedbackSummary;
-  score: number;
+```dart
+enum InputType { speech, text }
+
+class PracticeSession {
+  final String id;
+  final String topicId;
+  final DateTime date;
+  final InputType inputType;
+  final String userResponse;
+  final FeedbackSummary feedback;
+  final int score;
+
+  const PracticeSession({
+    required this.id,
+    required this.topicId,
+    required this.date,
+    required this.inputType,
+    required this.userResponse,
+    required this.feedback,
+    required this.score,
+  });
+
+  Map<String, dynamic> toMap();
+  factory PracticeSession.fromMap(Map<String, dynamic> map);
 }
 
-interface SessionStoreService {
-  save(session: PracticeSession): Promise<void>;
-  getHistory(userId: string, limit?: number, offset?: number): Promise<PracticeSession[]>;
-  getSession(sessionId: string): Promise<PracticeSession | null>;
-  getScores(userId: string, fromDate: Date, toDate: Date): Promise<number[]>;
-  getAverageScore(userId: string, days: number): Promise<number>;
+abstract class SessionRepository {
+  Future<void> save(PracticeSession session);
+  Future<List<PracticeSession>> getHistory({int? limit, int? offset});
+  Future<PracticeSession?> getSession(String sessionId);
+  Future<List<int>> getScores(DateTime fromDate, DateTime toDate);
+  Future<double> getAverageScore(int days);
 }
 ```
 
 **Behavior:**
-- Stores complete session data including topic, response, feedback, and score.
+- Stores complete session data in the `practice_sessions` SQLite table.
 - History is ordered by date descending (most recent first).
 - Retains data for at least 90 days.
 - Supports querying scores over time ranges for progress charts.
@@ -241,71 +343,164 @@ interface SessionStoreService {
 
 ### Input Validation
 
-```typescript
-interface InputValidator {
-  /** Validates text input length (10-5000 chars). Returns error message or null. */
-  validateTextInput(text: string): string | null;
+```dart
+class InputValidator {
+  /// Validates text input length (10-5000 chars). Returns error message or null.
+  static String? validateTextInput(String text);
 
-  /** Validates audio buffer is non-empty. Returns error message or null. */
-  validateAudioInput(audio: Buffer): string | null;
+  /// Validates that transcript is non-empty. Returns error message or null.
+  static String? validateTranscript(String transcript);
 }
 ```
 
+### Database Helper
+
+```dart
+class DatabaseHelper {
+  static const String _databaseName = 'communication_coach.db';
+  static const int _databaseVersion = 1;
+
+  Future<Database> get database;
+
+  Future<void> _onCreate(Database db, int version);
+}
+```
+
+**Behavior:**
+- Singleton pattern for database access.
+- Creates all tables on first launch via `_onCreate`.
+- Provides the `Database` instance to repositories.
+
+
 ## Data Models
 
-### Database Schema
+### SQLite Schema
 
 ```mermaid
 erDiagram
-    USERS {
-        uuid id PK
-        string name
-        timestamp created_at
-    }
-
     TOPICS {
-        uuid id PK
-        string text
-        string category
+        TEXT id PK
+        TEXT text
+        TEXT category
     }
 
     USER_DAILY_TOPICS {
-        uuid id PK
-        uuid user_id FK
-        uuid topic_id FK
-        date assigned_date
+        INTEGER rowid PK
+        TEXT topic_id FK
+        TEXT assigned_date UK
     }
 
     PRACTICE_SESSIONS {
-        uuid id PK
-        uuid user_id FK
-        uuid topic_id FK
-        timestamp created_at
-        string input_type
-        text user_response
-        jsonb feedback
-        integer score
+        TEXT id PK
+        TEXT topic_id FK
+        TEXT created_at
+        TEXT input_type
+        TEXT user_response
+        INTEGER score
+        TEXT feedback_json
     }
 
-    USERS ||--o{ USER_DAILY_TOPICS : has
-    TOPICS ||--o{ USER_DAILY_TOPICS : assigned_to
-    USERS ||--o{ PRACTICE_SESSIONS : completes
+    PRONUNCIATION_ERRORS {
+        INTEGER rowid PK
+        TEXT session_id FK
+        TEXT word
+        INTEGER position
+        TEXT expected_pronunciation
+        TEXT user_pronunciation
+    }
+
+    GRAMMAR_ERRORS {
+        INTEGER rowid PK
+        TEXT session_id FK
+        TEXT segment
+        INTEGER start_position
+        INTEGER end_position
+        TEXT error_type
+        TEXT suggestion
+    }
+
+    TOPICS ||--o{ USER_DAILY_TOPICS : assigned_as
     TOPICS ||--o{ PRACTICE_SESSIONS : references
+    PRACTICE_SESSIONS ||--o{ PRONUNCIATION_ERRORS : has
+    PRACTICE_SESSIONS ||--o{ GRAMMAR_ERRORS : has
+```
+
+### Table Definitions
+
+**`topics`**
+```sql
+CREATE TABLE topics (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  category TEXT NOT NULL
+);
+```
+Seeded on first launch with ≥30 curated topics.
+
+**`user_daily_topics`**
+```sql
+CREATE TABLE user_daily_topics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id TEXT NOT NULL REFERENCES topics(id),
+  assigned_date TEXT NOT NULL UNIQUE
+);
+```
+`assigned_date` stored as ISO 8601 date string (`YYYY-MM-DD`). UNIQUE constraint ensures one topic per day.
+
+**`practice_sessions`**
+```sql
+CREATE TABLE practice_sessions (
+  id TEXT PRIMARY KEY,
+  topic_id TEXT NOT NULL REFERENCES topics(id),
+  created_at TEXT NOT NULL,
+  input_type TEXT NOT NULL CHECK(input_type IN ('speech', 'text')),
+  user_response TEXT NOT NULL,
+  score INTEGER NOT NULL CHECK(score >= 0 AND score <= 100),
+  feedback_json TEXT NOT NULL
+);
+CREATE INDEX idx_sessions_created_at ON practice_sessions(created_at DESC);
+```
+`created_at` stored as ISO 8601 datetime string. `feedback_json` stores the serialized `FeedbackSummary` (message, error counts).
+
+**`pronunciation_errors`**
+```sql
+CREATE TABLE pronunciation_errors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES practice_sessions(id),
+  word TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  expected_pronunciation TEXT NOT NULL,
+  user_pronunciation TEXT NOT NULL
+);
+```
+
+**`grammar_errors`**
+```sql
+CREATE TABLE grammar_errors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES practice_sessions(id),
+  segment TEXT NOT NULL,
+  start_position INTEGER NOT NULL,
+  end_position INTEGER NOT NULL,
+  error_type TEXT NOT NULL,
+  suggestion TEXT NOT NULL
+);
 ```
 
 ### Key Entities
 
 | Entity | Description |
 |---|---|
-| `User` | A registered user of the application |
-| `Topic` | A curated communication prompt. Pool of ≥30 topics. |
-| `UserDailyTopic` | Maps a user to their assigned topic for a specific calendar date. Unique constraint on `(user_id, assigned_date)`. |
-| `PracticeSession` | A completed practice attempt. Stores input type, response text, feedback JSON, and score. |
+| `DailyTopic` | A curated communication prompt. Pool of ≥30 topics seeded into SQLite on first launch. |
+| `UserDailyTopic` | Maps a calendar date to an assigned topic. UNIQUE constraint on `assigned_date` ensures one topic per day. |
+| `PracticeSession` | A completed practice attempt. Stores input type, response text, feedback summary, and score. |
+| `PronunciationError` | A detected pronunciation error linked to a session. |
+| `GrammarError` | A detected grammar error linked to a session. |
 
 ### Score Calculation
 
 ```
-score = round(((totalElements - errorCount) / totalElements) * 100)
+score = ((totalElements - errorCount) / totalElements * 100).round()
 ```
 
 Where:
@@ -321,7 +516,7 @@ Where:
 
 ### Property 1: Topic assignment idempotence
 
-*For any* user and any calendar date, calling `getTodayTopic` multiple times on the same day should always return the same `DailyTopic`.
+*For any* calendar date, calling `getTodayTopic` multiple times on the same day should always return the same `DailyTopic`.
 
 **Validates: Requirements 1.2**
 
@@ -333,7 +528,7 @@ Where:
 
 ### Property 3: Speech analysis produces transcript
 
-*For any* valid audio buffer containing recognizable speech, the Speech Analyzer should return a `SpeechAnalysisResult` with a non-empty transcript string.
+*For any* valid transcript containing recognizable speech (non-empty string), the Speech Analyzer should return a `SpeechAnalysisResult` with a non-empty transcript string and a `totalWords` count greater than zero.
 
 **Validates: Requirements 2.2**
 
@@ -345,13 +540,13 @@ Where:
 
 ### Property 5: Grammar error completeness
 
-*For any* `GrammarAnalysisResult`, every `GrammarError` in the errors list must have a non-empty `segment`, an `errorType` that is one of the defined categories (`subject-verb-agreement`, `tense-inconsistency`, `article-misuse`, `punctuation`, `other`), and a non-empty `suggestion`.
+*For any* `GrammarAnalysisResult`, every `GrammarError` in the errors list must have a non-empty `segment`, an `errorType` that is one of the defined `GrammarErrorType` enum values, and a non-empty `suggestion`.
 
 **Validates: Requirements 5.2, 5.3, 5.4**
 
-### Property 6: Grammar analyzer returns result for all text
+### Property 6: Grammar analyzer contract
 
-*For any* non-empty text string within the valid length range, the Grammar Analyzer should return a `GrammarAnalysisResult` (possibly with zero errors) without throwing.
+*For any* non-empty text string within the valid length range (10–5000 characters), the Grammar Analyzer should return a `GrammarAnalysisResult` (possibly with zero errors) without throwing an exception.
 
 **Validates: Requirements 5.1**
 
@@ -363,64 +558,67 @@ Where:
 
 ### Property 8: Session storage round trip
 
-*For any* valid `PracticeSession`, saving it to the Session Store and then retrieving it by ID should return a session with identical `topicId`, `userResponse`, `feedback`, and `score`.
+*For any* valid `PracticeSession`, saving it to the Session Repository and then retrieving it by ID should return a session with identical `topicId`, `userResponse`, `score`, and feedback data.
 
 **Validates: Requirements 7.1, 7.3**
 
 ### Property 9: History ordering
 
-*For any* set of practice sessions belonging to a user, retrieving the session history should return them ordered by date descending (most recent first).
+*For any* set of practice sessions, retrieving the session history should return them ordered by date descending (most recent first).
 
 **Validates: Requirements 7.2**
 
 ### Property 10: Score calculation correctness
 
-*For any* non-negative integers `totalElements` and `errorCount` where `errorCount <= totalElements`, `calculateScore(totalElements, errorCount)` should return `Math.round(((totalElements - errorCount) / totalElements) * 100)`, and the result must be in the range [0, 100]. When `totalElements` is 0, the score should be 100.
+*For any* non-negative integers `totalElements` and `errorCount` where `errorCount <= totalElements`, `calculateScore(totalElements, errorCount)` should return `((totalElements - errorCount) / totalElements * 100).round()`, and the result must be in the range [0, 100]. When `totalElements` is 0, the score should be 100.
 
 **Validates: Requirements 8.1**
 
 ### Property 11: Average score correctness
 
-*For any* non-empty list of integer scores (each in [0, 100]), the `getAverageScore` function should return a value equal to the arithmetic mean of those scores, rounded to the nearest integer.
+*For any* non-empty list of integer scores (each in [0, 100]), the average score calculation should return a value equal to the arithmetic mean of those scores.
 
 **Validates: Requirements 8.3**
 
+
 ## Error Handling
 
-| Scenario | Error Type | User-Facing Behavior |
+| Scenario | Exception Type | User-Facing Behavior |
 |---|---|---|
-| Topic retrieval fails | `TopicUnavailableError` | Display message: "Topic is temporarily unavailable. Please try again." (Req 1.4) |
-| Audio contains no speech | `NoSpeechDetectedError` | Display message: "No speech was detected. Please try recording again." (Req 2.3) |
-| STT conversion fails | `TranscriptionFailedError` | Display error message and show re-record button. (Req 2.4) |
+| Topic retrieval fails | `TopicUnavailableException` | Display message: "Topic is temporarily unavailable. Please try again." (Req 1.4) |
+| Audio contains no speech | `NoSpeechDetectedException` | Display message: "No speech was detected. Please try recording again." (Req 2.3) |
+| STT conversion fails | `TranscriptionFailedException` | Display error message and show re-record button. (Req 2.4) |
 | Text input too short (<10 chars) | Validation error | Display inline message: "Please provide a longer response (at least 10 characters)." (Req 3.3) |
 | Text input too long (>5000 chars) | Validation error | Display inline message: "Response is too long (maximum 5000 characters)." (Req 3.2) |
-| Speech analysis timeout (>10s) | `AnalysisTimeoutError` | Display message: "Analysis is taking too long. Please try again." (Req 4.4) |
-| Grammar analysis timeout (>5s) | `AnalysisTimeoutError` | Display message: "Analysis is taking too long. Please try again." (Req 5.5) |
-| Session save fails | `PersistenceError` | Display message: "Could not save your session. Please try again." |
+| Speech analysis timeout (>10s) | `AnalysisTimeoutException` | Display message: "Analysis is taking too long. Please try again." (Req 4.4) |
+| Grammar analysis timeout (>5s) | `AnalysisTimeoutException` | Display message: "Analysis is taking too long. Please try again." (Req 5.5) |
+| Session save fails | `PersistenceException` | Display message: "Could not save your session. Please try again." |
+| SQLite database error | `PersistenceException` | Display message: "A storage error occurred. Please restart the app." |
 
 ### Error Design Principles
 
 - All errors surfaced to the user should be actionable (tell them what to do next).
-- External service failures (STT, Grammar API) should be caught and wrapped in domain-specific error types.
-- Timeouts are enforced at the service layer with configurable thresholds.
+- External service failures (speech_to_text, LanguageTool API) should be caught and wrapped in domain-specific exception types.
+- Timeouts are enforced at the service layer using `Future.timeout()` with configurable durations.
 - Validation errors are returned synchronously before any async processing begins.
+- SQLite operations are wrapped in try/catch blocks; failures throw `PersistenceException`.
 
 ## Testing Strategy
 
 ### Unit Tests
 
-Unit tests cover specific examples, edge cases, and error conditions:
+Unit tests cover specific examples, edge cases, and error conditions using Flutter's built-in `test` package:
 
-- **Topic Generator**: Verify a new topic is assigned on first visit; verify same topic on repeat visit same day; verify error handling when pool is empty.
+- **Topic Generator**: Verify a new topic is assigned on first visit; verify same topic on repeat visit same day; verify error handling when retrieval fails.
 - **Input Validation**: Test boundary values (9, 10, 5000, 5001 characters); test empty string; test whitespace-only input.
 - **Score Calculation**: Test score with 0 errors (expect 100); test score with all errors (expect 0); test score with 0 total elements (expect 100).
 - **Feedback Engine**: Test with no errors (expect congratulatory message); test with mixed pronunciation and grammar errors.
-- **Session Store**: Test save and retrieve; test history ordering with known dates; test 90-day retention boundary.
-- **Error Handling**: Test each error scenario produces the correct error type and message.
+- **Session Repository**: Test save and retrieve using an in-memory SQLite database; test history ordering with known dates; test 90-day retention boundary.
+- **Error Handling**: Test each error scenario produces the correct exception type and message.
 
 ### Property-Based Tests
 
-Property-based tests use `fast-check` (TypeScript) with a minimum of 100 iterations per test. Each test references its design document property.
+Property-based tests use `glados` (Dart property-based testing library) with a minimum of 100 iterations per test. Each test references its design document property.
 
 | Test | Property | Min Iterations |
 |---|---|---|
@@ -438,8 +636,10 @@ Property-based tests use `fast-check` (TypeScript) with a minimum of 100 iterati
 
 ### Testing Libraries
 
-- **Unit Testing**: Jest
-- **Property-Based Testing**: fast-check
+- **Unit Testing**: `flutter_test` / `test` (Dart built-in)
+- **Property-Based Testing**: `glados` (Dart PBT library)
+- **Mocking**: `mockito` with `build_runner` for generating mock classes
+- **SQLite Testing**: Use `sqflite_common_ffi` with in-memory databases for repository tests (no device required)
 - **Configuration**: Each property test must run a minimum of 100 iterations
 - **Tagging**: Each property test must include a comment referencing its design property in the format: `Feature: communication-coach, Property {number}: {property_text}`
 - **Rule**: Each correctness property must be implemented by a single property-based test
